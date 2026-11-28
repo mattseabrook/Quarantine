@@ -2,6 +2,8 @@
 // A shear makes every integer-coordinate wall non-horizontal for the sweep,
 // including a lone facade whose building continues into the neighboring cell.
 // The resulting trapezoids need no polygon fan across streets or courtyards.
+import {architectureGroundZ} from './architecture.js';
+
 const shear=Math.SQRT2, epsilon=0.000001;
 
 function clipWall(a,b,cellSize) {
@@ -17,13 +19,37 @@ function clipWall(a,b,cellSize) {
   return [[a[0]+first*dx,a[1]+first*dy],[a[0]+last*dx,a[1]+last*dy]];
 }
 
-export function roofCaps(block,flagsFor,cellSize=512) {
+const onCellBoundary=(point,cellSize) => point.some(value =>
+  Math.abs(value)<epsilon || Math.abs(value-cellSize)<epsilon);
+
+function buildingBoundaries(edges,cellSize) {
+  const touches=(point,edge) => {
+    const dx=edge.b[0]-edge.a[0], dy=edge.b[1]-edge.a[1];
+    const length=Math.hypot(dx,dy);
+    const x=point[0]-edge.a[0], y=point[1]-edge.a[1];
+    const along=(x*dx+y*dy)/length;
+    return Math.abs(dx*y-dy*x)/length<epsilon && along>=-epsilon && along<=length+epsilon;
+  };
+  // A building outline closes against another wall or continues through the
+  // cell boundary. A free endpoint belongs to a panel, not an enclosed volume.
+  // Prune repeatedly so a chain of detached panels cannot support itself.
+  let boundaries=edges;
+  for (;;) {
+    const enclosed=boundaries.filter(edge => [edge.a,edge.b].every(point =>
+      onCellBoundary(point,cellSize) || boundaries.some(other => other!==edge && touches(point,other))));
+    if (enclosed.length===boundaries.length) return enclosed;
+    boundaries=enclosed;
+  }
+}
+
+function boundaryCaps(block,flagsFor,cellSize) {
   const edges=new Map();
   for (const face of block.faces) {
     if (face.floor || face.vertices.length<4 || face.material>=block.variantStride ||
         (block.surfaceNodes?.[face.surface] ?? 0)<0) continue;
     // Masked, two-sided and nonblocking walls are not building boundaries.
-    if (flagsFor(face.sideMaterial)&11) continue;
+    const flags=flagsFor(face.sideMaterial);
+    if ((flags&11) || (face.sectioned && flags!==0)) continue;
     const clipped=clipWall(face.vertices[0],face.vertices[1],cellSize);
     if (!clipped) continue;
     const [a,b]=clipped;
@@ -34,10 +60,11 @@ export function roofCaps(block,flagsFor,cellSize=512) {
     else edges.set(forward,{a,b,top,backward});
   }
   // Oppositely authored faces describe a divider with two visible sides.
-  const walls=[...edges.values()].filter(edge => !edges.has(edge.backward)).map(({a,b,top}) => {
+  const walls=buildingBoundaries([...edges.values()].filter(edge => !edges.has(edge.backward)),cellSize).map(({a,b,top}) => {
     const av=a[1]+shear*a[0], bv=b[1]+shear*b[0];
     return {a:a[0],v:av,slope:(b[0]-a[0])/(bv-av),
-      low:Math.min(av,bv),high:Math.max(av,bv),direction:Math.sign(bv-av),top};
+      low:Math.min(av,bv),high:Math.max(av,bv),direction:Math.sign(bv-av),top,
+      continues:onCellBoundary(a,cellSize) || onCellBoundary(b,cellSize)};
   });
   if (!walls.length) return [];
   const at=(wall,v) => wall.a+(v-wall.v)*wall.slope;
@@ -61,6 +88,8 @@ export function roofCaps(block,flagsFor,cellSize=512) {
     // A building can continue through a cell corner beyond both endpoints
     // of its facade. That band is a single region: inherit the side of the
     // nearest real boundary instead of leaving an uncovered corner triangle.
+    // Interior outlines end at their vertices: never extrapolate their roof
+    // beyond those endpoints into a diagonal strip across the rest of a cell.
     if (!active.length) {
       const x=(left(middle)+right(middle))/2, y=middle-shear*x;
       let nearest, distance=Infinity, inside=false;
@@ -75,7 +104,7 @@ export function roofCaps(block,flagsFor,cellSize=512) {
           inside=wall.direction*(dx*(y-ay)-dy*(x-ax))>epsilon;
         }
       }
-      if (inside) {
+      if (inside && nearest.continues) {
         const point=(u,v) => [u,v-shear*u,nearest.top];
         caps.push([point(left(low),low),point(right(low),low),
           point(right(high),high),point(left(high),high)]);
@@ -99,4 +128,72 @@ export function roofCaps(block,flagsFor,cellSize=512) {
     }
   }
   return caps;
+}
+
+function signedArea(polygon) {
+  return polygon.reduce((sum,p,i) => {
+    const q=polygon[(i+1)%polygon.length];
+    return sum+p[0]*q[1]-p[1]*q[0];
+  },0)/2;
+}
+
+function footprint(polygon) {
+  const area=signedArea(polygon);
+  if (Math.abs(area)<epsilon) return null;
+  const edges=[];
+  for (let i=0; i<polygon.length; i++) {
+    const a=polygon[i], b=polygon[(i+1)%polygon.length];
+    const dx=b[0]-a[0], dy=b[1]-a[1], length=Math.hypot(dx,dy);
+    if (length<epsilon) continue;
+    const sign=Math.sign(area)/length;
+    edges.push(p => sign*(dx*(p[1]-a[1])-dy*(p[0]-a[0])));
+  }
+  return {edges,minX:Math.min(...polygon.map(p => p[0])),maxX:Math.max(...polygon.map(p => p[0])),
+    minY:Math.min(...polygon.map(p => p[1])),maxY:Math.max(...polygon.map(p => p[1]))};
+}
+
+function intersectFootprint(polygon,outline) {
+  let result=polygon;
+  for (const distance of outline.edges) {
+    const input=result;
+    result=[];
+    if (!input.length) break;
+    let previous=input.at(-1), previousDistance=distance(previous);
+    for (const current of input) {
+      const currentDistance=distance(current);
+      const previousInside=previousDistance>=-epsilon, currentInside=currentDistance>=-epsilon;
+      if (previousInside!==currentInside) {
+        const t=previousDistance/(previousDistance-currentDistance);
+        result.push(previous.map((value,i) => value+t*(current[i]-value)));
+      }
+      if (currentInside) result.push(current);
+      previous=current; previousDistance=currentDistance;
+    }
+  }
+  return result;
+}
+
+export function roofCaps(block,flagsFor,cellSize=512) {
+  const caps=boundaryCaps(block,flagsFor,cellSize);
+  if (!caps.length) return [];
+  // Elevated signs and gantries can form a closed outline in XY while leaving
+  // the roadway below open. Their panels are not a solid building footprint.
+  // Use walls meeting the road plane to locate inaccessible volumes, then keep
+  // the authored upper rooflines only over those volumes (including stacked walls).
+  const ground={...block,faces:block.faces.filter(face => !face.floor &&
+    Math.max(...face.vertices.map(p => p[2]))>=architectureGroundZ-epsilon &&
+    Math.min(...face.vertices.map(p => p[2]))<architectureGroundZ-epsilon)};
+  const outlines=boundaryCaps(ground,flagsFor,cellSize).map(footprint).filter(Boolean);
+  const result=[];
+  for (const cap of caps) {
+    const bounds=footprint(cap);
+    if (!bounds) continue;
+    for (const outline of outlines) {
+      if (bounds.maxX<=outline.minX || bounds.minX>=outline.maxX ||
+          bounds.maxY<=outline.minY || bounds.minY>=outline.maxY) continue;
+      const clipped=intersectFootprint(cap,outline);
+      if (clipped.length>=3 && Math.abs(signedArea(clipped))>epsilon) result.push(clipped);
+    }
+  }
+  return result;
 }

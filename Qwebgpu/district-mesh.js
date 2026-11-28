@@ -229,7 +229,8 @@ export function districtMesh(district) {
           }
           continue;
         }
-        const twoSided = wallFlags(block,variant,face.sideMaterial,district.flags) & 2;
+        const runFlags = wallFlags(block,variant,face.sideMaterial,district.flags);
+        const twoSided = runFlags & 2;
         // Both DOS column loops start at the screen-left endpoint. On a
         // sectioned wall that changes which pair belongs to a physical span.
         const sides = face.sectioned && twoSided ? 2 : 1;
@@ -275,12 +276,14 @@ export function districtMesh(district) {
               }
             }
           }
-          const exteriorBack = sides === 1 && !both ? 32 : 0;
+          const exteriorBack = !twoSided && !(runFlags & 8) && !(flags & 8) ? 32 : 0;
           const flagsAndFace = exteriorBack|masked|both|(side*4)|(face.sectioned ? 8 : 0)|((bulbs.length || omniSign) ? 16 : 0)|(faceIndex<<6);
           for (const j of [0,1,2,0,2,3]) {
             const end = j === 1 || j === 2;
             const u = (reverseUV ? end : !end) ? face.repeats : 0;
-            vertices.push(...face.vertices[j],u,Number(j>=2),...rect,
+            // The vertex shader recovers V from the authored base. All vertices
+            // carry the same base so back-face visibility is constant per wall.
+            vertices.push(...face.vertices[j],u,c[2],...rect,
               sign*(b[0]-a[0]),sign*(b[1]-a[1]),flagsAndFace);
             surfaceNodes.push(node);
           }
@@ -289,9 +292,11 @@ export function districtMesh(district) {
       // These are visual occluders only; the DOS collision/support data stays
       // untouched. Negative material kind -5 bypasses all texture and lighting.
       for (const cap of roofCaps(block,material => wallFlags(block,variant,material,district.flags),architectureCellSize)) {
-        for (const j of [0,1,2,0,2,3]) {
-          vertices.push(...cap[j],0,0,0,0,1,1,0,0,-5);
-          surfaceNodes.push(0);
+        for (let k=2; k<cap.length; k++) {
+          for (const j of [0,k-1,k]) {
+            vertices.push(...cap[j],0,0,0,0,1,1,0,0,-5);
+            surfaceNodes.push(0);
+          }
         }
       }
       for (const obj of block.placements) {

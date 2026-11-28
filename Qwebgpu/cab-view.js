@@ -126,6 +126,8 @@ struct Surface {
   if (wall.z == -3.0) { out.normalAndLamp.z = select(1.0,-1.0,z > 0.0); }
   out.shadeDivisor = select(110.0,view.backdrop.y,view.backdrop.y > 0.0);
   if (wall.z >= 0.0) {
+    out.uv.y = select(0.0,1.0,point.z == uv.y);
+    out.height = uv.y+cell.z;
     let flagsAndFace = u32(wall.z);
     // Keep the exterior-back marker separate from authored two-sided walls.
     var flags = flagsAndFace & 63u;
@@ -248,7 +250,11 @@ fn asphalt(p:vec2f, dx:vec2f, dy:vec2f, footprint:f32) -> vec3f {
   let footprint = length(fwidth(in.worldPos.xy));
   let pavementDx = dpdx(in.worldPos.xy);
   let pavementDy = dpdy(in.worldPos.xy);
-  if (in.flags == -5.0) { return vec4f(0.0,0.0,0.0,1.0); }
+  if (in.flags == -5.0) {
+    // An inferred roof closes the view into a building from above. Z grows down.
+    if (view.eye.z >= in.height) { discard; }
+    return vec4f(0.0,0.0,0.0,1.0);
+  }
   if (in.flags == -2.0 && in.height <= view.eye.z) { discard; }
   if (in.flags == -3.0 && view.player.w == 0.0 && in.height >= view.eye.z) { discard; }
   if (in.flags >= 0.0 && in.facing > 0.0) {
@@ -256,7 +262,9 @@ fn asphalt(p:vec2f, dx:vec2f, dy:vec2f, footprint:f32) -> vec3f {
     // A one-sided facade closes the inaccessible building volume. Its back
     // occludes the scene below the wall's existing roofline without receiving
     // texture, lights, haze or emission. Authored two-sided walls keep their art.
-    if ((flags & 32u) != 0u) { return vec4f(0.0,0.0,0.0,1.0); }
+    if ((flags & 33u) == 32u && view.eye.z <= in.height) {
+      return vec4f(0.0,0.0,0.0,1.0);
+    }
     if ((flags & 2u) == 0u) { discard; }
   }
   var uv = in.uv;

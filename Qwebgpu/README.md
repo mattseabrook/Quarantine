@@ -321,6 +321,13 @@ Street-facing artwork and authored two-sided walls retain their textures.
 Missing roofs over inaccessible building volumes are closed with opaque black
 caps inferred from the solid one-sided facades. Streets, courtyards, masked
 openings and authored two-sided walls are excluded from the inferred boundaries.
+Detached panels with free endpoints do not enclose a building and generate no
+roof caps. Corner fills continue only from boundaries that reach a MAP cell edge;
+interior roof outlines stop at their authored endpoints.
+Upper roof caps are clipped to footprints enclosed by walls that reach the road
+plane. Elevated sign panels and gantries cannot extend black roofs across the
+drivable opening between their supports; stacked building walls retain their
+upper rooflines over the solid footprint.
 The caps participate in depth occlusion but receive no textures, light, haze or
 emission, and do not change collision or floor support. The hover light is
 evaluated on the receiving floor.
